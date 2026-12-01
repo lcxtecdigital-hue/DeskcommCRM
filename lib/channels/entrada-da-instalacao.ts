@@ -21,13 +21,15 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { logger } from "@/lib/logger";
 
-import { CHANNEL_PROVIDER_ZERNIO } from "./capabilities";
+import { CHANNEL_PROVIDER_STEVO, CHANNEL_PROVIDER_ZERNIO } from "./capabilities";
 import {
   contaDoEventoZernio,
   verifyInboundWebhookSignature,
   type InboundWebhookInput,
 } from "./inbound";
 import { samePhone } from "./phone-variants";
+import { HEADER_ASSINATURA_STEVO, instanciaDoEventoStevo } from "./stevo/webhook";
+import { segredoDoWebhookStevo } from "./stevo/webhook-da-conta";
 import { segredoDoWebhookDaInstalacao } from "./zernio/webhook-da-instalacao";
 
 export type SessaoDaEntrada = InboundWebhookInput["session"] & { archived_at?: string | null };
@@ -57,6 +59,11 @@ export async function resolverEntradaDaInstalacao(
   rawBody: string,
   headers: Headers,
 ): Promise<EntradaDaInstalacao> {
+  // O webhook de conta da Stevo entrega na MESMA entrada única: quem diz de
+  // quem é o evento é o cabeçalho de assinatura dele, e a instância do corpo
+  // só é lida DEPOIS de a assinatura conferir.
+  if (headers.get(HEADER_ASSINATURA_STEVO)) return resolverEntradaStevo(admin, rawBody, headers);
+
   const secret = await segredoDoWebhookDaInstalacao();
   // Sem webhook registrado, esta entrada não existe: 404, como token desconhecido.
   if (!secret) return { tipo: "recusa", status: 404, motivo: "sem_webhook_da_instalacao" };
@@ -106,4 +113,44 @@ export async function resolverEntradaDaInstalacao(
   }
 
   return { tipo: "ignorar", motivo: "evento_sem_conta" };
+}
+
+/**
+ * Entrada da Stevo: segredo da CONTA, sessão pela instância do evento.
+ *
+ * Uma instância em duas organizações ativas é recusada pelo índice único
+ * (migration 9601); se aparecer mesmo assim, o evento é descartado — escolher
+ * uma seria entregar a conversa de um cliente a outro.
+ */
+async function resolverEntradaStevo(
+  admin: SupabaseClient,
+  rawBody: string,
+  headers: Headers,
+): Promise<EntradaDaInstalacao> {
+  const secret = await segredoDoWebhookStevo();
+  if (!secret) return { tipo: "recusa", status: 404, motivo: "sem_webhook_da_conta" };
+  if (!verifyInboundWebhookSignature(CHANNEL_PROVIDER_STEVO, rawBody, headers, secret)) {
+    return { tipo: "recusa", status: 401, motivo: "bad_signature" };
+  }
+
+  const instancia = instanciaDoEventoStevo(rawBody);
+  if (!instancia) return { tipo: "ignorar", motivo: "evento_sem_instancia" };
+
+  const { data, error } = await admin
+    .from("channel_sessions")
+    .select(COLUNAS)
+    .eq("provider", CHANNEL_PROVIDER_STEVO)
+    .eq("stevo_instance_id", instancia)
+    .is("archived_at", null)
+    .limit(2);
+  if (error) throw new Error(`sessão da instância não lida: ${error.message}`);
+  const sessoes = (data ?? []) as SessaoDaEntrada[];
+  if (sessoes.length > 1) {
+    logger.warn("[entrada-da-instalacao] instância em mais de uma sessão ativa; evento descartado", {
+      sessoes: sessoes.map((s) => s.id),
+    });
+    return { tipo: "ignorar", motivo: "instancia_em_mais_de_uma_sessao" };
+  }
+  const [sessao] = sessoes;
+  return sessao ? { tipo: "sessao", sessao, secret } : { tipo: "ignorar", motivo: "instancia_desconhecida" };
 }

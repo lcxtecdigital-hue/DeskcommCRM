@@ -7,6 +7,7 @@ import { RedesSociaisClient } from "./RedesSociaisClient";
 import { CanalBotClient } from "./CanalBotClient";
 import { CanalChatClient } from "./CanalChatClient";
 import { CanalGraphParceiroClient } from "./CanalGraphParceiroClient";
+import { CanalHospedadoClient } from "./CanalHospedadoClient";
 import { CanalOficialClient } from "./CanalOficialClient";
 import { CanalParceiroClient } from "./CanalParceiroClient";
 import { CanalVozClient } from "./CanalVozClient";
@@ -52,6 +53,7 @@ export function ConexoesShell({
   graphParceiro = null,
   bot = null,
   chat = null,
+  hospedado = null,
 }: {
   wahaConfigured: boolean;
   wacallsConfigured: boolean;
@@ -73,6 +75,11 @@ export function ConexoesShell({
    * `null`, e a aba nem é montada, nem por `?aba=`. O rótulo vem do servidor pelo mesmo motivo.
    */
   chat?: { label: string } | null;
+  /**
+   * WhatsApp por QR HOSPEDADO no provedor (o motor roda lá). Aparece quando a
+   * instalação tem a chave de conta configurada; `null` = aba não montada.
+   */
+  hospedado?: { label: string } | null;
 }) {
   const t = useT();
   const router = useRouter();
@@ -95,7 +102,9 @@ export function ConexoesShell({
                 ? "bot"
                 : abaParam === "chat" && chat
                   ? "chat"
-                  : "numeros";
+                  : abaParam === "hospedado" && hospedado
+                    ? "hospedado"
+                    : "numeros";
   const sub = params.get("sub") === "templates" ? "templates" : "conexao";
 
   const irPara = (proximaAba: string, proximaSub?: string): void => {
@@ -134,7 +143,14 @@ export function ConexoesShell({
         {graphParceiro && <TabsTrigger value="graph">{graphParceiro.label}</TabsTrigger>}
         {bot && <TabsTrigger value="bot">{bot.label}</TabsTrigger>}
         {chat && <TabsTrigger value="chat">{chat.label}</TabsTrigger>}
+        {hospedado && <TabsTrigger value="hospedado">{hospedado.label}</TabsTrigger>}
       </TabsList>
+
+      {hospedado && (
+        <TabsContent value="hospedado" className="mt-0">
+          <CanalHospedadoClient />
+        </TabsContent>
+      )}
 
       {bot && (
         <TabsContent value="bot" className="mt-0">

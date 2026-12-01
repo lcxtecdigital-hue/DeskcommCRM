@@ -161,6 +161,27 @@ const LEITURAS_LEGITIMAS: ReadonlyArray<{
       "quem já atendia: a proteção que existe para não mexer no webhook de " +
       "ninguém passaria a autorizar exatamente isso.",
   },
+  {
+    arquivo: "lib/channels/stevo/connect.ts",
+    funcao: "instanciaEmUso",
+    filtros: ["provider", "stevo_instance_id", "archived_at"],
+    motivo:
+      "Mesma pergunta do robô, para a instância hospedada: 'esta instância já " +
+      "atende por OUTRA conexão ativa?', ANTES de gravar. Só sai o id e a " +
+      "organização da linha achada, para recusar (409) quando é de outra " +
+      "empresa. Filtrar por organization_id responderia 'livre' e duas " +
+      "caixas de entrada receberiam o mesmo número.",
+  },
+  {
+    arquivo: "lib/channels/entrada-da-instalacao.ts",
+    funcao: "resolverEntradaStevo",
+    filtros: ["provider", "stevo_instance_id", "archived_at"],
+    motivo:
+      "Entrada ÚNICA do webhook de conta: quem diz de quem é o evento é a " +
+      "instância do corpo, lida só DEPOIS de a assinatura da conta conferir. " +
+      "Não há organização conhecida antes desta consulta — é ela que a " +
+      "descobre, como a busca pela conta do canal intermediado logo acima.",
+  },
 ];
 
 /** A consulta é EXATAMENTE a declarada (arquivo + função + conjunto de filtros)? */

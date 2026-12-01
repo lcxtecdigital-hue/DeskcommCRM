@@ -9597,6 +9597,11 @@ alter table public.channel_sessions
   add column if not exists webchat_public_key text,
   add column if not exists webchat_allowed_origins text[] not null default '{}';
 
+-- stevo (migration 9601): WhatsApp por QR hospedado na Stevo. O id da instância
+-- nasce ANTES das constraints abaixo, que o exigem no ramo do provedor.
+alter table public.channel_sessions
+  add column if not exists stevo_instance_id text;
+
 create or replace function public.fn_webchat_origens_validas(origens text[])
 returns boolean
 language sql
@@ -9629,7 +9634,7 @@ alter table public.channel_sessions
   -- (9342) somados AQUI — UM bloco só por constraint (não duplicar drop+add
   -- por migration).
   -- 'webchat' (9471, chat no site) somado aqui também.
-  check (provider = any (array['waha'::text, 'meta_cloud'::text, 'zernio'::text, 'wacalls'::text, 'zernio_social'::text, 'datafy'::text, 'telegram'::text, 'webchat'::text]));
+  check (provider = any (array['waha'::text, 'meta_cloud'::text, 'zernio'::text, 'wacalls'::text, 'zernio_social'::text, 'datafy'::text, 'telegram'::text, 'webchat'::text, 'stevo'::text]));
 end
 $x$;
 
@@ -9650,7 +9655,9 @@ alter table public.channel_sessions
     -- Bot do Telegram (migration 9342): endereça pelo id do robô.
     (provider = 'telegram'   and telegram_bot_id      is not null) or
     -- Chat no site (9471): endereça pela chave pública do widget.
-    (provider = 'webchat'    and webchat_public_key   is not null)
+    (provider = 'webchat'    and webchat_public_key   is not null) or
+    -- Stevo (9601): endereça pelo id da instância na Stevo.
+    (provider = 'stevo'      and stevo_instance_id    is not null)
   );
 end
 $x$;
@@ -14852,7 +14859,9 @@ alter table public.webhook_events_log
     -- (migration 9342, #3486) o robô do Telegram. Sem ele aqui, todo update do
     -- robô logava "não consegui abrir a linha" e o corpo cru não era guardado
     -- (medido na prova de tela). O corpo do update não carrega o token.
-    'telegram'
+    'telegram',
+    -- (migration 9601) o webhook de conta da Stevo, arquivado como os demais.
+    'stevo'
   ));
 
 -- ---- a marca da instalação sai do .env e vai para o banco (migration 0155) ----
@@ -83198,6 +83207,12 @@ notify pgrst, 'reload schema';
 create unique index if not exists channel_sessions_webchat_public_key_ativa_unique
   on public.channel_sessions (webchat_public_key)
   where archived_at is null;
+
+-- Stevo (migration 9601): uma instância, uma conexão ativa — duas entregariam a
+-- conversa de um cliente na caixa de entrada de outro.
+create unique index if not exists channel_sessions_stevo_instance_id_ativa_unique
+  on public.channel_sessions (stevo_instance_id)
+  where archived_at is null and stevo_instance_id is not null;
 
 -- Uma conexão de chat ATIVA por organização. Sem isto, dois POST simultâneos passam pela
 -- checagem da rota e criam duas caixas de entrada para a mesma empresa.

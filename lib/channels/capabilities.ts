@@ -277,6 +277,38 @@ export const CHANNEL_CAPABILITIES: Record<ProviderDeMensagem, ChannelCapabilitie
     reportaConversao: false,
     marcaLidasPorMensagem: false,
   },
+  /**
+   * WhatsApp por QR hospedado na Stevo (Etapa 1).
+   *
+   * É o MESMO WhatsApp não oficial do canal por QR — aparelho pareado, sem
+   * template e sem janela de 24 h —, então o perfil de risco é o CONSERVADOR
+   * dele: `banRisk: true` arma throttle, warm-up e teto diário. Errar para o
+   * lado do oficial desarmaria o anti-ban num número que pode ser banido.
+   *
+   * O que a Etapa 1 ainda não entrega fica `false`/`"none"` (grupos, reação,
+   * edição, agenda, Status): a tela lê esta matriz para decidir se mostra o
+   * gesto, e um `true` aqui seria um botão que só falha. A nota de voz da IA
+   * fica `"none"` até ser MEDIDA num número real (qual formato a Stevo aceita
+   * como bolha de voz): até lá o agente responde em texto. Áudio enviado pelo
+   * atendente segue como anexo de áudio.
+   */
+  stevo: {
+    freeformOutsideWindow: true,
+    requiresTemplates: false,
+    canManageTemplates: false,
+    banRisk: true,
+    minIntervalMs: null,
+    voiceNote: "none",
+    groups: "none",
+    costPerMessage: false,
+    alteraMensagemEnviada: false,
+    podeReagir: false,
+    transmissao: false,
+    phonebook: false,
+    statusUpdates: false,
+    reportaConversao: false,
+    marcaLidasPorMensagem: false,
+  },
 };
 
 /**
@@ -312,6 +344,8 @@ export const CHANNEL_PROVIDER_DATAFY: ChannelProvider = "datafy";
 export const CHANNEL_PROVIDER_WACALLS: ChannelProvider = "wacalls";
 /** Bot do Telegram (Bot API, #3440) — canal de mensagem sem telefone. */
 export const CHANNEL_PROVIDER_TELEGRAM: ChannelProvider = "telegram";
+/** WhatsApp por QR hospedado na Stevo — canal de telefone, entrada pelo webhook de conta. */
+export const CHANNEL_PROVIDER_STEVO: ChannelProvider = "stevo";
 
 /**
  * O provider em que o NÚMERO é a conexão: pareado por QR, a linha só vira
@@ -383,6 +417,8 @@ export const PROVIDERS_DE_MENSAGEM = [
   // Chat no site (Spec 36): texto livre na conversa aberta pelo visitante. Sem
   // telefone, pela mesma razão do Telegram.
   "webchat",
+  // WhatsApp por QR hospedado na Stevo: conversa e disca (entra em PROVIDERS_DE_TELEFONE).
+  "stevo",
 ] as const satisfies readonly ProviderDeMensagem[];
 
 /**
@@ -410,6 +446,7 @@ export const PROVIDERS_DE_TELEFONE = [
   "meta_cloud",
   "zernio",
   "datafy",
+  "stevo",
 ] as const satisfies readonly Exclude<(typeof PROVIDERS_DE_MENSAGEM)[number], "zernio_social" | "telegram" | "webchat">[];
 
 /**
