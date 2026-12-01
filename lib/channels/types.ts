@@ -35,7 +35,13 @@ export type ChannelProvider =
    * empresa. Sem telefone e sem rede por trás — o endereço é o `visitante_id` da
    * conversa. Ver `./adapters/webchat.ts` e a ausência dele em `PROVIDERS_DE_TELEFONE`.
    */
-  | "webchat";
+  | "webchat"
+  /**
+   * WhatsApp por QR hospedado na Stevo (motor SM v2 deles). Mesmo WhatsApp não
+   * oficial do canal por QR, sem contêiner nesta instalação: o motor roda lá e
+   * a conversa entra pelo webhook de conta assinado. Ver `./adapters/stevo.ts`.
+   */
+  | "stevo";
 
 /**
  * Os providers que transportam MENSAGEM — o subconjunto sobre o qual a matriz

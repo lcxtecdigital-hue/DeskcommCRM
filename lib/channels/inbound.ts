@@ -28,9 +28,17 @@ import { TELEGRAM_SECRET_HEADER, verifyTelegramSecretToken } from "./bot/webhook
 import {
   CANAIS_QUE_RESPONDEM_ANTES,
   CHANNEL_PROVIDER_DATAFY,
+  CHANNEL_PROVIDER_STEVO,
   CHANNEL_PROVIDER_TELEGRAM,
   CHANNEL_PROVIDER_ZERNIO,
 } from "./capabilities";
+import {
+  HEADER_ASSINATURA_STEVO,
+  HEADER_TIMESTAMP_STEVO,
+  instanciaDoEventoStevo,
+  traduzirEventoStevo,
+  verifyStevoSignature,
+} from "./stevo/webhook";
 import { canalGraphParceiroLigado } from "./graph-parceiro/credentials";
 import { graphPartnerRefsDaSessao } from "./graph-parceiro/session";
 import {
@@ -111,7 +119,8 @@ export function acceptsInboundWebhook(provider: string): boolean {
   return (
     provider === CHANNEL_PROVIDER_ZERNIO ||
     provider === CHANNEL_PROVIDER_SOCIAL ||
-    provider === CHANNEL_PROVIDER_TELEGRAM
+    provider === CHANNEL_PROVIDER_TELEGRAM ||
+    provider === CHANNEL_PROVIDER_STEVO
   );
 }
 
@@ -130,6 +139,10 @@ export function verifyInboundWebhookSignature(provider: string, raw: string, hea
   // exceção de protocolo deste fornecedor, sem equivalência com um HMAC.
   if (provider === CHANNEL_PROVIDER_TELEGRAM) {
     return verifyTelegramSecretToken(headers.get(TELEGRAM_SECRET_HEADER), secret);
+  }
+  // Stevo: HMAC-SHA256 sobre `${timestamp}.${corpo}`, com janela contra replay.
+  if (provider === CHANNEL_PROVIDER_STEVO) {
+    return verifyStevoSignature(raw, headers.get(HEADER_ASSINATURA_STEVO), headers.get(HEADER_TIMESTAMP_STEVO), secret);
   }
   return verifyZernioSignature(raw, headers.get("x-zernio-signature"), secret);
 }
@@ -189,6 +202,22 @@ export async function inboundPayloadBelongsToSession(admin: SupabaseClient, inpu
     // afrouxar, "não sei de quem é a sessão" não vira "aceito de qualquer conta".
     return contaDaSessao !== null && contaDoEvento === contaDaSessao;
   }
+  // Stevo: o webhook é DA CONTA (todas as instâncias). O evento só é desta
+  // sessão se a instância dele for a da sessão — conferido aqui, buscando a
+  // coluna nós mesmos, pelo mesmo motivo do ramo acima.
+  if (input.session.provider === CHANNEL_PROVIDER_STEVO) {
+    const doEvento = instanciaDoEventoStevo(input.rawBody);
+    if (!doEvento) return false;
+    const { data, error } = await admin
+      .from("channel_sessions")
+      .select("stevo_instance_id")
+      .eq("organization_id", input.session.organization_id)
+      .eq("id", input.session.id)
+      .maybeSingle();
+    if (error) throw new Error("stevo_session_lookup_failed");
+    const daSessao = (data as { stevo_instance_id?: string | null } | null)?.stevo_instance_id ?? null;
+    return daSessao !== null && daSessao === doEvento;
+  }
   return true;
 }
 
@@ -231,6 +260,8 @@ export async function handleInboundWebhook(
       return datafyInbound(admin, input);
     case CHANNEL_PROVIDER_TELEGRAM:
       return telegramInbound(admin, input);
+    case CHANNEL_PROVIDER_STEVO:
+      return stevoInbound(admin, input);
     default:
       // Token de um canal que não entra por aqui. É configuração trocada, não
       // ataque — mas processar seria ler o payload com o parser errado.
@@ -692,4 +723,52 @@ async function telegramInbound(
   });
 
   return { ok: true, body: { ...resultado } };
+}
+
+/**
+ * Entrada da Stevo (webhook de conta).
+ *
+ * O envelope é TRADUZIDO para o formato do canal intermediado e entregue à
+ * MESMA ingestão (`ingestZernioInbound`): contato por telefone, conversa, eco do
+ * nosso envio, desfecho entregue/lida, mídia e despacho do agente — sem uma
+ * segunda cópia da regra. O porquê está em `./stevo/webhook.ts`.
+ *
+ * Fail-closed: sem o segredo da conta, nada entra. A reentrega da Stevo traz o
+ * mesmo `message_id`, e o `unique (organization_id, external_id)` da ingestão a
+ * absorve como `duplicate`.
+ */
+async function stevoInbound(
+  admin: SupabaseClient,
+  input: InboundWebhookInput,
+): Promise<InboundWebhookOutcome> {
+  if (!verifyInboundWebhookSignature(input.session.provider, input.rawBody, input.headers, input.secret)) {
+    return { ok: false, code: "unauthorized", message: "bad_signature" };
+  }
+
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(input.rawBody);
+  } catch {
+    return { ok: false, code: "invalid_json", message: "invalid_json" };
+  }
+
+  const traducao = traduzirEventoStevo(envelope);
+  if (traducao.tipo === "ignorar") {
+    return { ok: true, body: { status: "ignored", reason: traducao.motivo } };
+  }
+
+  const resultados = [];
+  for (const payload of traducao.payloads) {
+    resultados.push(
+      await ingestZernioInbound(admin, {
+        organizationId: input.session.organization_id,
+        channelSessionId: input.session.id,
+        payload,
+      }),
+    );
+  }
+  return {
+    ok: true,
+    body: resultados.length === 1 ? { ...resultados[0] } : { status: "ingested", resultados },
+  };
 }

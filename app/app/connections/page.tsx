@@ -9,6 +9,7 @@ import { ROTULO_DO_CANAL as ROTULO_DO_ROBO } from "@/lib/channels/bot/connect";
 import { canalGraphParceiroLigado, GRAPH_PARTNER_LABEL } from "@/lib/channels/graph-parceiro/credentials";
 import { moduloLigado } from "@/lib/instalacao/modulos";
 import { chatNoSiteLigado } from "@/lib/channels/webchat/modulo";
+import { canalHospedadoConfigurado, ROTULO_DO_CANAL_HOSPEDADO } from "@/lib/channels/hospedado";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { traduzir } from "@/lib/i18n/dicionario";
 
@@ -34,6 +35,8 @@ export default async function ConnectionsPage() {
   // O chat no site (F2) usa a MESMA régua das rotas: instalação + desligamento por organização.
   // Sem o recorte por organização, a aba aparecia numa empresa que a própria API recusa (404).
   const chatLigado = await chatNoSiteLigado(createAdminClient(), activeOrg.orgId);
+  // WhatsApp hospedado no provedor: a aba só aparece com a chave de conta configurada.
+  const hospedadoLigado = await canalHospedadoConfigurado();
 
   return (
     <div className="flex h-full flex-col gap-6 p-6">
@@ -55,6 +58,7 @@ export default async function ConnectionsPage() {
         graphParceiro={canalGraphParceiroLigado() ? { label: GRAPH_PARTNER_LABEL } : null}
         bot={roboLigado ? { label: ROTULO_DO_ROBO } : null}
         chat={chatLigado ? { label: traduzir("Chat no site", idioma) } : null}
+        hospedado={hospedadoLigado ? { label: `WhatsApp (${ROTULO_DO_CANAL_HOSPEDADO})` } : null}
       />
     </div>
   );

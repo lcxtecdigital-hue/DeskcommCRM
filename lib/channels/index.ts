@@ -8,6 +8,7 @@ import { telegramAdapter } from "./adapters/telegram";
 import { webchatAdapter } from "./adapters/webchat";
 import { wahaAdapter } from "./adapters/waha";
 import { socialAdapter } from "./social/adapter";
+import { stevoAdapter } from "./adapters/stevo";
 import { zernioAdapter } from "./adapters/zernio";
 import type { ChannelAdapter, ChannelProvider, ProviderDeMensagem } from "./types";
 
@@ -23,6 +24,7 @@ const ADAPTERS: Record<ProviderDeMensagem, ChannelAdapter | null> = {
   datafy: datafyAdapter,
   telegram: telegramAdapter,
   webchat: webchatAdapter,
+  stevo: stevoAdapter,
 };
 
 /**

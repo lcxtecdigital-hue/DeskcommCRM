@@ -27,7 +27,9 @@ export type ChannelSessionRef =
    * canal para o widget. Ela é pública por desenho — o que autentica o visitante
    * é o token de sessão, não esta chave.
    */
-  | { provider: "webchat"; webchat_public_key: string };
+  | { provider: "webchat"; webchat_public_key: string }
+  /** WhatsApp hospedado na Stevo (migration 9601): endereça pelo id da instância lá. */
+  | { provider: "stevo"; stevo_instance_id: string };
 
 /**
  * Colunas que um `select` do PostgREST precisa trazer para `resolveSessionRef`
@@ -35,7 +37,7 @@ export type ChannelSessionRef =
  * nomeia coluna de provider, e ela some da feature junto com a decisão.
  */
 export const CHANNEL_SESSION_REF_COLUMNS =
-  "provider, waha_session_name, meta_phone_number_id, zernio_account_id, datafy_phone_number_id, telegram_bot_id, webchat_public_key";
+  "provider, waha_session_name, meta_phone_number_id, zernio_account_id, datafy_phone_number_id, telegram_bot_id, webchat_public_key, stevo_instance_id";
 
 export function resolveSessionRef(session: ChannelSessionRef): string {
   switch (session.provider) {
@@ -55,6 +57,9 @@ export function resolveSessionRef(session: ChannelSessionRef): string {
     // widget carrega e a rota pública confere contra a linha.
     case "webchat":
       return session.webchat_public_key;
+    // O id (uuid) da instância na Stevo — o que a API de Gestão endereça.
+    case "stevo":
+      return session.stevo_instance_id;
     // O `accountId` que o provider devolve ao conectar a WABA. NÃO é o
     // phone_number_id da Meta: quem intermedeia guarda o número por dentro e
     // endereça pelo id dele. Mandar o id da Meta aqui responde 404.

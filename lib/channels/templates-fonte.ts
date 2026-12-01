@@ -44,6 +44,8 @@ const FONTE: Record<ProviderDeMensagem, FonteDeTemplates | null> = {
   meta_cloud: "oficial",
   zernio: "parceiro",
   zernio_social: null,
+  // WhatsApp por QR hospedado: texto livre a qualquer hora, como o canal por QR — sem modelo.
+  stevo: null,
   // Parceiro Graph-compatível: os modelos são os da Cloud API, servidos por uma
   // rota própria (host/token do parceiro).
   datafy: "graph",
