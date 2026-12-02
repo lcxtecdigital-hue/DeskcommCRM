@@ -210,7 +210,7 @@ type Props = (EditProps | CreateProps) & {
   skills?: SkillDisponivel[];
 };
 
-interface FormState {
+export interface FormState {
   name: string;
   description: string;
   priority: number;
@@ -414,7 +414,7 @@ function toCadastroPayload(s: FormState) {
   };
 }
 
-function toVersionPayload(s: FormState) {
+export function toVersionPayload(s: FormState) {
   return {
     system_prompt: s.system_prompt,
     provider: s.provider,

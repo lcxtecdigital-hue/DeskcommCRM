@@ -289,7 +289,7 @@ export async function revertToVersionAction(
 
 export async function createMcpAgentAction(
   payload: unknown,
-): Promise<ActionResult<{ agent_id: string }>> {
+): Promise<ActionResult<{ agent_id: string; version_id: string }>> {
   const guard = await ensureAdmin();
   if (!guard.ok) return guard;
   const { authUser, activeOrg } = guard;
@@ -339,7 +339,7 @@ export async function createMcpAgentAction(
   }
 
   const v = parsed.data.version;
-  const { error: versionErr } = await admin.from("ai_agent_versions").insert({
+  const { data: versionRow, error: versionErr } = await admin.from("ai_agent_versions").insert({
     organization_id: activeOrg.orgId,
     agent_id: agentRow.id,
     version_number: 1,
@@ -379,16 +379,20 @@ export async function createMcpAgentAction(
     skill_names: v.skill_names,
     status: "draft",
     created_by: authUser.id,
-  });
+  })
+    // O id da v1 volta para quem cria e publica em seguida (modo básico):
+    // sem ele, publicar pediria uma segunda leitura só para achá-lo.
+    .select("id")
+    .single();
 
-  if (versionErr) {
+  if (versionErr || !versionRow) {
     // Compensação — archiva o agent recém criado para evitar lixo.
     await admin
       .from("ai_agents")
       .update({ archived_at: new Date().toISOString() })
       .eq("id", agentRow.id)
       .eq("organization_id", activeOrg.orgId);
-    return { ok: false, error: "internal_error", message: versionErr.message };
+    return { ok: false, error: "internal_error", message: versionErr?.message };
   }
 
   void audit({
@@ -402,5 +406,5 @@ export async function createMcpAgentAction(
   });
 
   revalidatePath("/app/ai/agents");
-  return { ok: true, data: { agent_id: agentRow.id } };
+  return { ok: true, data: { agent_id: agentRow.id, version_id: versionRow.id } };
 }

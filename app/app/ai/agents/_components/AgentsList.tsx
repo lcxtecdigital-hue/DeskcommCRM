@@ -51,11 +51,16 @@ export function AgentsList({ initialData, canWrite }: Props) {
           )}
         </p>
         {canWrite && (
-          <Link href="/app/ai/agents/new">
-            <Button className="mt-1">
-              <Plus size={14} aria-hidden className="mr-2" /> {t("Criar novo")}
-            </Button>
-          </Link>
+          <div className="mt-1 flex flex-wrap justify-center gap-2">
+            <Link href="/app/ai/agents/basico">
+              <Button>
+                <Plus size={14} aria-hidden className="mr-2" /> {t("Criar agente básico")}
+              </Button>
+            </Link>
+            <Link href="/app/ai/agents/new">
+              <Button variant="outline">{t("Criar agente avançado")}</Button>
+            </Link>
+          </div>
         )}
       </Card>
     );
@@ -73,11 +78,16 @@ export function AgentsList({ initialData, canWrite }: Props) {
           onShowArchivedChange={setShowArchived}
         />
         {canWrite && (
-          <Link href="/app/ai/agents/new">
-            <Button>
-              <Plus size={14} aria-hidden className="mr-2" /> {t("Criar novo")}
-            </Button>
-          </Link>
+          <div className="flex flex-wrap gap-2">
+            <Link href="/app/ai/agents/basico">
+              <Button>
+                <Plus size={14} aria-hidden className="mr-2" /> {t("Criar agente básico")}
+              </Button>
+            </Link>
+            <Link href="/app/ai/agents/new">
+              <Button variant="outline">{t("Criar agente avançado")}</Button>
+            </Link>
+          </div>
         )}
       </div>
 
