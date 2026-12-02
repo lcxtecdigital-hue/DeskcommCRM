@@ -8,6 +8,7 @@ import { requireRole } from "@/lib/auth/require-role";
 import {
   canalHospedadoConfigurado,
   conectarInstanciaHospedada,
+  conectarInstanciaPorCredenciais,
   idDaInstanciaColada,
   listarSessoesHospedadas,
   ROTULO_DO_CANAL_HOSPEDADO,
@@ -33,9 +34,19 @@ import { basePublicaDaInstalacao } from "@/lib/webhooks/url-publica";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const conectarSchema = z.object({ instancia: z.string().trim().min(36).max(300) });
+/**
+ * Dois jeitos de conectar:
+ *   - por INSTÂNCIA (o padrão da tela): `instancia` + `servidor` + `chave`, os
+ *     três dados de "Dados para integração" no painel do provedor;
+ *   - pela chave de CONTA da instalação: só `instancia` (id ou link).
+ */
+const conectarSchema = z.object({
+  instancia: z.string().trim().min(1).max(300),
+  servidor: z.string().trim().max(300).optional(),
+  chave: z.string().trim().max(500).optional(),
+});
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(req: NextRequest): Promise<NextResponse> {
   const requestId = randomUUID();
   const authz = await requireRole("admin", { requestId, resource: "channels_hosted" });
   if (!authz.ok) return authz.response;
@@ -60,6 +71,11 @@ export async function GET(): Promise<NextResponse> {
           display_name: s.displayName,
           phone_number: s.phoneNumber,
           status: s.status,
+          // A URL do webhook nativo, para colar no painel se o registro automático falhou.
+          webhook_url:
+            s.porInstancia && s.webhookPathToken
+              ? `${basePublicaDaInstalacao(req)}/api/v1/webhooks/channel/${s.webhookPathToken}`
+              : null,
         })),
     },
     { requestId },
@@ -75,7 +91,50 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   if (!authz.ok) return authz.response;
 
   const parsed = conectarSchema.safeParse(await req.json().catch(() => null));
-  const instanceId = parsed.success ? idDaInstanciaColada(parsed.data.instancia) : null;
+  if (!parsed.success) {
+    return fail("invalid_request", "Informe a instância.", 422, { requestId });
+  }
+
+  // ── Por instância: ID + servidor + API key ────────────────────────────────
+  if (parsed.data.servidor || parsed.data.chave) {
+    if (!parsed.data.servidor || !parsed.data.chave) {
+      return fail("invalid_request", "Informe a instância, o servidor e a API key.", 422, { requestId });
+    }
+    const admin = createAdminClient();
+    const r = await conectarInstanciaPorCredenciais(admin, {
+      organizationId: authz.org.orgId,
+      instancia: parsed.data.instancia,
+      servidor: parsed.data.servidor,
+      apiKey: parsed.data.chave,
+      baseUrlPublica: basePublicaDaInstalacao(req),
+      userId: authz.user.id,
+      requestId,
+    });
+    if (!r.ok) return fail("invalid_request", r.reason, r.status, { requestId });
+    void audit({
+      action: "channel.connected",
+      actorUserId: authz.user.id,
+      organizationId: authz.org.orgId,
+      resourceType: "channel_session",
+      resourceId: r.channelSessionId,
+      requestId,
+      // NUNCA a API key.
+      metadata: { canal: "hospedado", modo: "instancia", webhook_registrado: r.webhookRegistrado },
+    });
+    return ok(
+      {
+        connected: true,
+        channel_session_id: r.channelSessionId,
+        paired: r.conectada,
+        phone_number: r.telefone,
+        webhook_url: r.webhookUrl,
+        webhook_registered: r.webhookRegistrado,
+      },
+      { requestId },
+    );
+  }
+
+  const instanceId = idDaInstanciaColada(parsed.data.instancia);
   if (!instanceId) {
     return fail("invalid_request", "Cole o ID da instância (ou o link dela no painel do provedor).", 422, {
       requestId,

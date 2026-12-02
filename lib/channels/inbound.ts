@@ -33,12 +33,14 @@ import {
   CHANNEL_PROVIDER_ZERNIO,
 } from "./capabilities";
 import {
+  ehEnvelopeStevo,
   HEADER_ASSINATURA_STEVO,
   HEADER_TIMESTAMP_STEVO,
   instanciaDoEventoStevo,
   traduzirEventoStevo,
   verifyStevoSignature,
 } from "./stevo/webhook";
+import { traduzirEventoNativo } from "./stevo/webhook-nativo";
 import { canalGraphParceiroLigado } from "./graph-parceiro/credentials";
 import { graphPartnerRefsDaSessao } from "./graph-parceiro/session";
 import {
@@ -141,8 +143,18 @@ export function verifyInboundWebhookSignature(provider: string, raw: string, hea
     return verifyTelegramSecretToken(headers.get(TELEGRAM_SECRET_HEADER), secret);
   }
   // Stevo: HMAC-SHA256 sobre `${timestamp}.${corpo}`, com janela contra replay.
+  //
+  // Dois caminhos, e o cabeçalho diz qual: o webhook DE CONTA assina com
+  // HMAC; o webhook NATIVO da instância (conexão por ID + servidor + API key)
+  // não assina nada. No nativo, quem prova a origem é o token aleatório do
+  // CAMINHO (`/webhooks/channel/<token>`, 32 hex por conexão), que só a
+  // instância conhece — o mesmo princípio do segredo de URL do robô. Chegar
+  // aqui sem assinatura só é possível pela rota por token: a entrada única da
+  // instalação só manda para cá o que trouxe o cabeçalho.
   if (provider === CHANNEL_PROVIDER_STEVO) {
-    return verifyStevoSignature(raw, headers.get(HEADER_ASSINATURA_STEVO), headers.get(HEADER_TIMESTAMP_STEVO), secret);
+    const assinatura = headers.get(HEADER_ASSINATURA_STEVO);
+    if (!assinatura) return true;
+    return verifyStevoSignature(raw, assinatura, headers.get(HEADER_TIMESTAMP_STEVO), secret);
   }
   return verifyZernioSignature(raw, headers.get("x-zernio-signature"), secret);
 }
@@ -206,6 +218,9 @@ export async function inboundPayloadBelongsToSession(admin: SupabaseClient, inpu
   // sessão se a instância dele for a da sessão — conferido aqui, buscando a
   // coluna nós mesmos, pelo mesmo motivo do ramo acima.
   if (input.session.provider === CHANNEL_PROVIDER_STEVO) {
+    // Webhook nativo: a sessão veio do token do caminho e o corpo não traz a
+    // instância de forma documentada — o caminho É a prova de pertença.
+    if (!ehEnvelopeStevo(input.rawBody)) return true;
     const doEvento = instanciaDoEventoStevo(input.rawBody);
     if (!doEvento) return false;
     const { data, error } = await admin
@@ -752,7 +767,21 @@ async function stevoInbound(
     return { ok: false, code: "invalid_json", message: "invalid_json" };
   }
 
-  const traducao = traduzirEventoStevo(envelope);
+  let traducao: ReturnType<typeof traduzirEventoStevo>;
+  if (ehEnvelopeStevo(input.rawBody)) {
+    traducao = traduzirEventoStevo(envelope);
+  } else {
+    const { data, error } = await admin
+      .from("channel_sessions")
+      .select("stevo_instance_id")
+      .eq("organization_id", input.session.organization_id)
+      .eq("id", input.session.id)
+      .maybeSingle();
+    if (error) throw new Error("stevo_session_lookup_failed");
+    const instancia = (data as { stevo_instance_id?: string | null } | null)?.stevo_instance_id;
+    if (!instancia) return { ok: true, body: { status: "ignored", reason: "sessao_sem_instancia" } };
+    traducao = traduzirEventoNativo(envelope, instancia);
+  }
   if (traducao.tipo === "ignorar") {
     return { ok: true, body: { status: "ignored", reason: traducao.motivo } };
   }

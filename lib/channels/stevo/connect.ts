@@ -30,6 +30,7 @@ import { CHANNEL_PROVIDER_STEVO } from "../capabilities";
 import { reactivateChannelSession } from "../reactivate";
 import { buscarInstancia, credenciaisStevo, StevoApiError, type StevoInstancia } from "./client";
 import { garantirWebhookDaConta } from "./webhook-da-conta";
+import { estadoDaInstancia, registrarWebhookNativo, servidorValido, StevoServidorError } from "./instancia";
 
 /** Como o canal se chama PARA O USUÁRIO (a tela não pode escrever a marca). */
 export const ROTULO_DO_CANAL_HOSPEDADO = "Stevo";
@@ -58,9 +59,12 @@ export interface SessaoHospedada {
   phoneNumber: string | null;
   status: string | null;
   archivedAt: string | null;
+  webhookPathToken: string | null;
+  porInstancia: boolean;
 }
 
-const COLUNAS = "id, stevo_instance_id, display_name, phone_number, status, archived_at";
+const COLUNAS =
+  "id, stevo_instance_id, stevo_server_url, display_name, phone_number, status, archived_at, webhook_path_token";
 
 function toSessao(row: Record<string, unknown>): SessaoHospedada {
   return {
@@ -70,6 +74,8 @@ function toSessao(row: Record<string, unknown>): SessaoHospedada {
     phoneNumber: (row.phone_number as string) ?? null,
     status: (row.status as string) ?? null,
     archivedAt: (row.archived_at as string) ?? null,
+    webhookPathToken: (row.webhook_path_token as string) ?? null,
+    porInstancia: !!row.stevo_server_url,
   };
 }
 
@@ -211,4 +217,132 @@ export async function conectarInstanciaHospedada(
   const id = (data as { id: string } | null)?.id;
   if (error || !id) return { ok: false, reason: error?.message ?? "Não foi possível gravar a conexão.", status: 500 };
   return { ok: true, channelSessionId: id, instancia };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Conexão POR INSTÂNCIA: ID + servidor + API key, como o painel da Stevo mostra
+// em "Dados para integração". Não depende da chave de conta nem de a instância
+// estar na mesma conta Stevo das outras — cada cliente pode ter a sua.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A identidade da instância neste canal: `<id ou nome>@<servidor>`. O nome
+ * sozinho ("lcx") pode repetir entre contas Stevo diferentes; com o servidor
+ * junto, duas instâncias distintas nunca colidem no índice único.
+ */
+export function referenciaDaInstancia(instancia: string, servidor: string): string {
+  return `${instancia.trim()}@${new URL(servidor).hostname}`;
+}
+
+export type DesfechoPorCredenciais =
+  | {
+      ok: true;
+      channelSessionId: string;
+      webhookUrl: string;
+      webhookRegistrado: boolean;
+      conectada: boolean;
+      telefone: string | null;
+    }
+  | { ok: false; reason: string; status: number };
+
+export async function conectarInstanciaPorCredenciais(
+  admin: SupabaseClient,
+  input: {
+    organizationId: string;
+    instancia: string;
+    servidor: string;
+    apiKey: string;
+    baseUrlPublica: string;
+    userId: string;
+    requestId: string;
+  },
+): Promise<DesfechoPorCredenciais> {
+  const servidor = servidorValido(input.servidor);
+  if (!servidor) {
+    return {
+      ok: false,
+      reason: "Servidor inválido. Use o endereço do campo Servidor no painel da Stevo (começa com https://sm-).",
+      status: 422,
+    };
+  }
+  const instancia = input.instancia.trim();
+  const apiKey = input.apiKey.trim();
+  if (!instancia || !apiKey) return { ok: false, reason: "Informe a instância e a API key.", status: 422 };
+
+  const creds = { servidor, apiKey };
+  let estado: Awaited<ReturnType<typeof estadoDaInstancia>>;
+  try {
+    estado = await estadoDaInstancia(creds);
+  } catch (err) {
+    if (err instanceof StevoServidorError && (err.status === 401 || err.status === 403)) {
+      return { ok: false, reason: "O servidor da Stevo recusou esta API key. Confira a chave da instância.", status: 422 };
+    }
+    return { ok: false, reason: "Não foi possível falar com o servidor da instância. Confira o endereço.", status: 502 };
+  }
+
+  const ref = referenciaDaInstancia(instancia, servidor);
+  let outra: { id: string; organization_id: string } | null;
+  try {
+    outra = await instanciaEmUso(admin, ref);
+  } catch {
+    return { ok: false, reason: "Não foi possível conferir a instância agora.", status: 503 };
+  }
+  if (outra && outra.organization_id !== input.organizationId) {
+    return { ok: false, reason: "Esta instância já está conectada em outra empresa.", status: 409 };
+  }
+
+  const sessoes = await listarSessoesHospedadas(admin, input.organizationId);
+  const existente = sessoes.find((s) => s.instanceId === ref) ?? null;
+  const pathToken = existente?.webhookPathToken ?? randomBytes(24).toString("hex");
+  const webhookUrl = `${input.baseUrlPublica.replace(/\/+$/, "")}/api/v1/webhooks/channel/${pathToken}`;
+
+  // Registrar a URL na instância é o que faz a mensagem chegar. Se o servidor
+  // recusar o formato do pedido, a conexão é gravada mesmo assim e a tela
+  // mostra a URL para colar no painel da Stevo (Configurações → Webhook).
+  let webhookRegistrado = false;
+  try {
+    await registrarWebhookNativo(creds, webhookUrl);
+    webhookRegistrado = true;
+  } catch {
+    webhookRegistrado = false;
+  }
+
+  const tokenCifrado = await encryptWebhookSecret(admin, apiKey);
+  const segredoInerte = await encryptWebhookSecret(admin, randomBytes(32).toString("hex"));
+  if (!tokenCifrado || !segredoInerte) {
+    return { ok: false, reason: "Cifra indisponível nesta instalação — a chave não foi gravada.", status: 422 };
+  }
+
+  const linha = {
+    organization_id: input.organizationId,
+    provider: CHANNEL_PROVIDER_STEVO,
+    stevo_instance_id: ref,
+    stevo_server_url: servidor,
+    stevo_instance_token_encrypted: tokenCifrado,
+    webhook_secret_encrypted: segredoInerte,
+    webhook_path_token: pathToken,
+    display_name: existente?.displayName || estado.nome || instancia,
+    phone_number: estado.telefone ? `+${estado.telefone}` : (existente?.phoneNumber ?? null),
+    status: estado.conectada ? "WORKING" : "SCAN_QR_CODE",
+  };
+
+  if (existente) {
+    const r = await reactivateChannelSession(
+      admin,
+      { organizationId: input.organizationId, channelSessionId: existente.id, archivedAt: existente.archivedAt },
+      linha,
+      { userId: input.userId, requestId: input.requestId, metadata: { provider: CHANNEL_PROVIDER_STEVO } },
+    );
+    if (r.error) return { ok: false, reason: r.error.message ?? "Não foi possível atualizar a conexão.", status: 500 };
+    return { ok: true, channelSessionId: existente.id, webhookUrl, webhookRegistrado, conectada: estado.conectada, telefone: estado.telefone };
+  }
+
+  const { data, error } = await admin
+    .from("channel_sessions")
+    .insert({ ...linha, created_by: input.userId, metadata: metadataInicialDoCanal() })
+    .select("id")
+    .maybeSingle();
+  const id = (data as { id: string } | null)?.id;
+  if (error || !id) return { ok: false, reason: error?.message ?? "Não foi possível gravar a conexão.", status: 500 };
+  return { ok: true, channelSessionId: id, webhookUrl, webhookRegistrado, conectada: estado.conectada, telefone: estado.telefone };
 }

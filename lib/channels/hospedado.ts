@@ -16,3 +16,4 @@ export {
   type DesfechoDaConexaoHospedada,
   type SessaoHospedada,
 } from "./stevo/connect";
+export { conectarInstanciaPorCredenciais, type DesfechoPorCredenciais } from "./stevo/connect";

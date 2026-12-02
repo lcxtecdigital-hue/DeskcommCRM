@@ -9600,7 +9600,10 @@ alter table public.channel_sessions
 -- stevo (migration 9601): WhatsApp por QR hospedado na Stevo. O id da instância
 -- nasce ANTES das constraints abaixo, que o exigem no ramo do provedor.
 alter table public.channel_sessions
-  add column if not exists stevo_instance_id text;
+  add column if not exists stevo_instance_id text,
+  -- (migration 9602) conexão por instância: servidor SM v2 e API key cifrada.
+  add column if not exists stevo_server_url text,
+  add column if not exists stevo_instance_token_encrypted bytea;
 
 create or replace function public.fn_webchat_origens_validas(origens text[])
 returns boolean

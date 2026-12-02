@@ -26,7 +26,19 @@ import { assertSafeOutboundUrl } from "@/lib/automation/outbound-url";
 
 import { marcaDeEspera } from "../erro-da-plataforma";
 import { FalhaDeEnvioDoCanal, naturezaDoStatusHttp } from "../falha-de-envio";
-import { chaveDoAmbiente, credenciaisStevo, stevoRequest, StevoApiError } from "../stevo/client";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+import { credenciaisStevo, stevoRequest, StevoApiError } from "../stevo/client";
+import { lerPonteiroDeMidia } from "../stevo/webhook-nativo";
+import {
+  arquivoDaResposta,
+  credenciaisDaSessao,
+  estadoDaInstancia,
+  idDoEnvio,
+  pedirAoServidor,
+  StevoServidorError,
+  type CredenciaisDaInstancia,
+} from "../stevo/instancia";
 import type {
   ChannelAdapter,
   ChannelHealth,
@@ -83,9 +95,14 @@ export const stevoAdapter: ChannelAdapter = {
     return d.length >= 8 ? d : null;
   },
 
-  /** A chave é da INSTALAÇÃO (`.env`), então dá para responder sem ir ao banco. */
+  /**
+   * SEMPRE `true`: a conexão por instância guarda a credencial CIFRADA NA
+   * SESSÃO, e este método é síncrono — não pode ir ao banco. Responder pelo
+   * `.env` diria "não configurado" a toda conexão feita pela tela sem a chave
+   * de conta. Quem desiste é `send`, que LANÇA quando não acha credencial.
+   */
   isConfigured(): boolean {
-    return chaveDoAmbiente() !== null;
+    return true;
   },
 
   async send(envelope: OutboundEnvelope): Promise<{ externalId: string | null }> {
@@ -112,6 +129,13 @@ export const stevoAdapter: ChannelAdapter = {
         "permanente",
       );
     }
+
+    // ── Conexão por instância (ID + servidor + API key) ────────────────────
+    const daInstancia = await credenciaisDaSessao(createAdminClient(), {
+      organizationId: envelope.organizationId,
+      instanceId: envelope.sessionRef,
+    });
+    if (daInstancia) return enviarPeloServidor(daInstancia, corpo);
 
     let r: RespostaDoEnvio | null;
     try {
@@ -156,6 +180,27 @@ export const stevoAdapter: ChannelAdapter = {
     url: string;
     hintMime?: string | null;
   }) {
+    // Mídia do webhook nativo: o "endereço" é o ponteiro com o pedaço da
+    // mensagem, e quem baixa e decifra é o servidor da instância.
+    const pedaco = lerPonteiroDeMidia(input.url);
+    if (pedaco) {
+      const creds = await credenciaisDaSessao(createAdminClient(), {
+        organizationId: input.organizationId,
+        instanceId: input.sessionRef,
+      });
+      if (!creds) throw new Error("stevo_media_failed: conexão sem credencial da instância.");
+      const resposta = await pedirAoServidor(creds, "POST", "/message/downloadimage", { message: pedaco });
+      const arquivo = arquivoDaResposta(resposta);
+      if (!arquivo) throw new Error("stevo_media_failed: o servidor respondeu sem o arquivo.");
+      const mimeDoPedaco = Object.values(pedaco)
+        .map((v) => (v && typeof v === "object" ? (v as { mimetype?: unknown }).mimetype : null))
+        .find((m): m is string => typeof m === "string");
+      return {
+        buffer: arquivo.buffer,
+        mime: (arquivo.mime ?? mimeDoPedaco ?? input.hintMime ?? "application/octet-stream").split(";")[0]!.trim(),
+      };
+    }
+
     assertSafeOutboundUrl(input.url);
     const destino = new URL(input.url);
     await assertDestinoResolvidoSeguro(destino.hostname);
@@ -174,10 +219,19 @@ export const stevoAdapter: ChannelAdapter = {
     return { buffer, mime };
   },
 
-  /** A instância ainda está pareada? (`connected` da API de Gestão.) */
+  /** A instância ainda está pareada? */
   async checkHealth(input: ChannelTenantScope & { sessionRef: string }): Promise<ChannelHealth> {
-    void input.organizationId;
     try {
+      const daInstancia = await credenciaisDaSessao(createAdminClient(), {
+        organizationId: input.organizationId,
+        instanceId: input.sessionRef,
+      });
+      if (daInstancia) {
+        const estado = await estadoDaInstancia(daInstancia);
+        return estado.conectada
+          ? { reachable: true, status: "WORKING", detail: null }
+          : { reachable: true, status: "SCAN_QR_CODE", detail: "A instância está desconectada — leia o QR de novo no painel da Stevo." };
+      }
       const inst = await stevoRequest<{ connected?: boolean; instance?: { connected?: boolean } }>(
         "GET",
         `/v1/instances/${encodeURIComponent(input.sessionRef)}`,
@@ -202,3 +256,42 @@ export const stevoAdapter: ChannelAdapter = {
 
   codes: CODIGOS,
 };
+
+/**
+ * Envio pelo servidor da própria instância. O corpo de entrada é o da API de
+ * Gestão (`to`, `text`, `media_url`…) e sai no formato do SM v2 (`number`,
+ * `text`, `url`, `type`…), para os dois caminhos partirem da mesma montagem.
+ */
+async function enviarPeloServidor(
+  creds: CredenciaisDaInstancia,
+  corpo: Record<string, unknown>,
+): Promise<{ externalId: string | null }> {
+  const ehTexto = typeof corpo.text === "string";
+  const caminho = ehTexto ? "/send/text" : "/send/media";
+  const payload = ehTexto
+    ? { number: corpo.to, text: corpo.text }
+    : {
+        number: corpo.to,
+        url: corpo.media_url,
+        type: corpo.media_type,
+        ...(corpo.caption ? { caption: corpo.caption } : {}),
+        ...(corpo.filename ? { filename: corpo.filename } : {}),
+      };
+  let resposta: unknown;
+  try {
+    resposta = await pedirAoServidor(creds, "POST", caminho, payload);
+  } catch (err) {
+    if (err instanceof StevoServidorError) {
+      if (err.status === 429) throw new Error(`${CODIGOS.throttled}: 429 ${err.message}`.trim());
+      throw new FalhaDeEnvioDoCanal(
+        `${CODIGOS.sendFailed}: ${err.status} ${err.message}`.trim(),
+        err.status === 0 ? "permanente" : naturezaDoStatusHttp(err.status),
+        err.status || undefined,
+      );
+    }
+    throw err;
+  }
+  const id = idDoEnvio(resposta);
+  if (!id) throw new Error("stevo_send_without_id: o servidor da instância aceitou o envio sem devolver o id.");
+  return { externalId: id };
+}
