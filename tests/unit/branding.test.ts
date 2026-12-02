@@ -1006,6 +1006,11 @@ const HOSTS_DECLARADOS: Record<string, EntradaDeHost> = {
     motivo:
       "endpoint da Bot API do Telegram (canal nativo do #3440): é para onde `lib/channels/bot/credentials.ts` envia `sendMessage` e registra o webhook. Endpoint padrão fixo de propósito — instalação que não configura nada tem de funcionar —, com override por TELEGRAM_API_BASE_URL para a prova em tela.",
   },
+  "openapi.stevo.chat": {
+    categoria: "FORNECEDOR",
+    motivo:
+      "API de Gestão da Stevo (canal de WhatsApp hospedado): é para onde `lib/channels/stevo/client.ts` envia mensagens, confere instâncias e registra o webhook de conta. Endpoint padrão fixo, com override por STEVO_API_BASE_URL para homologação.",
+  },
   "graph.microsoft.com": {
     categoria: "FORNECEDOR",
     motivo:
